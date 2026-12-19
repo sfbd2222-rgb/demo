@@ -93,14 +93,19 @@ def clean_text(s: str) -> str:
     for k, v in CID_MAP.items():
         s = s.replace(k, v)
     s = re.sub(r"\(cid:\d+\)", "", s)
+    # dotted circle (◌) ও অদৃশ্য zero-width চিহ্ন সরানো
+    s = re.sub(r"[\u25cc\u200b-\u200d\ufeff]", "", s)
     s = re.sub(r"ে([ক-হড়ঢ়য়ৎ])", r"\1ে", s)
     s = re.sub(r"ি([ক-হড়ঢ়য়ৎ])", r"\1ি", s)
     s = re.sub(r"ৈ([ক-হড়ঢ়য়ৎ])", r"\1ৈ", s)
+    # নামের মাঝে/শেষে বিচ্ছিন্ন কার (যেমন: " েআলী" -> " আলী")
+    s = re.sub(r"\s+([েিৈোৌাীুূৃ])\s*([ক-হড়ঢ়য়ৎ])", r" \2\1", s)
     s = s.replace("Ï", "ে").replace("াা", "া")
     return re.sub(r"\s+", " ", s).strip()
 
 
 def clean_name(name: str) -> str:
+    name = (name or "").strip()
     name = re.sub(r"(?:\s*(?:ভো|ভো|ভা|ভ|া|ত|ল|ি|ে|ো|চূ|র|্)+)*\s*টার\s*$", "", name)
     name = re.sub(
         r"\s*(?:ভোটার|ভোটার|ভাটার|ভো|ভা|া|ত|ল|ি|ে|চূ)(?:\s+(?:ভোটার|ভোটার|ভাটার|া|ত|ল|ি|ে|চূ))*$",
@@ -108,15 +113,24 @@ def clean_name(name: str) -> str:
         name,
     )
     name = name.replace("স্তীমতি", "শ্রীমতি").replace("ত্ররাইয়া", "সুরাইয়া")
-    name = re.sub(r"\s+(?:া|ভ|চু|ি|ে|ো|ত|ল|র|্)$", "", name)
-    name = re.sub(r"\s+", " ", name).strip()
-    return re.sub(r"\s*(?:ভো|ভো)?টার\s*$", "", name).strip()
+
+    tail_pattern = re.compile(
+        r"(?:\s+(?:া|ি|ী|ু|ূ|ৃ|ে|ৈ|ো|ৌ|ং|ঃ|ঁ|ভ|চু|চূ|ত|ল|র|্|[\u25cc]+))+$"
+    )
+    while True:
+        new_name = tail_pattern.sub("", name).strip()
+        new_name = re.sub(r"\s*(?:ভো|ভো)?টার\s*$", "", new_name).strip()
+        if new_name == name:
+            break
+        name = new_name
+
+    return re.sub(r"\s+", " ", name).strip()
 
 
 def clean_mother_name(mother: str) -> str:
     mother = (mother or "").strip()
-    mother = re.sub(r"\s+া\s+", " ", mother)
-    mother = re.sub(r"\s+া$", "", mother)
+    mother = re.sub(r"\s+[\u25cc]?\s*[ািীেোৌ]\s+", " ", mother)
+    mother = re.sub(r"(?:\s+[\u25cc]?\s*[ািীেোৌ])+$", "", mother)
     return re.sub(r"\s+", " ", mother).strip()
 
 
