@@ -3,13 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Voter PDF Folder → Excel</title>
+  <title>Voter PDF Folder → Excel (Save to Folder)</title>
   <style>
     body { font-family: system-ui, sans-serif; background: #f4f8fb; padding: 24px; color: #154360; }
     .box { max-width: 660px; margin: auto; background: #fff; padding: 24px; border-radius: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.08); }
     label { display: block; margin-top: 12px; font-size: 14px; font-weight: 600; }
     input, button { width: 100%; padding: 11px; margin-top: 6px; border-radius: 8px; border: 1px solid #cbd5e1; box-sizing: border-box; }
     button { background: #1b4f72; color: #fff; border: 0; font-weight: 600; cursor: pointer; margin-top: 14px; }
+    button.secondary { background: #0f766e; }
     button:disabled { opacity: 0.6; cursor: not-allowed; }
     .log { margin-top: 14px; font-size: 13px; max-height: 280px; overflow-y: auto; background: #f8fafc; padding: 12px; border-radius: 8px; border: 1px solid #e2e8f0; white-space: pre-line; }
     .hint { font-size: 12px; color: #475569; margin-top: 6px; }
@@ -17,44 +18,50 @@
 </head>
 <body>
   <div class="box">
-    <h2>ভোটার তালিকা ফোল্ডার → Excel</h2>
+    <h2>ভোটার তালিকা ফোল্ডার → Excel (সরাসরি ফোল্ডারে সেভ)</h2>
 
-    <label for="accessKey">Access Key</label>
-    <input id="accessKey" placeholder="যেমন: SFBD" autocomplete="off" />
-
-    <label for="folderInput">ফোল্ডার সিলেক্ট করুন (সাব-ফোল্ডারের PDF-ও খুঁজবে)</label>
+    <label for="folderInput">১. সোর্স ফোল্ডার সিলেক্ট করুন (সাব-ফোল্ডারের PDF-ও খুঁজবে)</label>
     <input id="folderInput" type="file" webkitdirectory directory multiple accept="application/pdf" />
-    <div class="hint">Render Free প্ল্যানে নিরাপদ রাখার জন্য প্রতি ব্যাচে সর্বোচ্চ ২টি করে PDF পাঠানো হবে।</div>
 
-    <button id="btn">সব PDF Excel করুন</button>
-    <div id="log" class="log">ফোল্ডার সিলেক্ট করে বাটন চাপুন।</div>
+    <button id="pickSaveDirBtn" type="button" class="secondary">২. আউটপুট ফোল্ডার সিলেক্ট করুন (কোথায় সেভ হবে)</button>
+    <div id="saveDirLabel" class="hint">এখনো আউটপুট ফোল্ডার সিলেক্ট করা হয়নি।</div>
+
+    <button id="btn" type="button">সব PDF Excel করে ফোল্ডারে সেভ করুন</button>
+    <div id="log" class="log">সোর্স ও আউটপুট ফোল্ডার সিলেক্ট করে শুরু করুন।</div>
   </div>
 
   <script>
     const API_URL = "https://voter-pdf-converter.onrender.com/convert";
+    const ACCESS_KEY = "DEMO-KEY-123";
     const BATCH_SIZE = 2;
+    let outputDirHandle = null;
 
-    function sanitizeName(name) {
-      return name.replace(/[\\/:*?"<>|]+/g, "_");
+    function sanitizePart(name) {
+      return name.replace(/[\\/:*?"<>|]+/g, "_").trim();
     }
 
-    function downloadBlob(blob, filename) {
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+    async function writeBlobToFolder(rootHandle, relPathWithoutExt, blob) {
+      const parts = relPathWithoutExt.split("/").map(sanitizePart).filter(Boolean);
+      const fileName = parts.pop() + ".xlsx";
+
+      let currentDir = rootHandle;
+      for (const dirName of parts) {
+        currentDir = await currentDir.getDirectoryHandle(dirName, { create: true });
+      }
+
+      const fileHandle = await currentDir.getFileHandle(fileName, { create: true });
+      const writable = await fileHandle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      return parts.length ? `${parts.join("/")}/${fileName}` : fileName;
     }
 
-    async function convertOnePdf(file, key) {
+    async function convertOnePdf(file) {
       const fd = new FormData();
       fd.append("file", file, file.name);
       const res = await fetch(API_URL, {
         method: "POST",
-        headers: { "x-access-key": key },
+        headers: { "x-access-key": ACCESS_KEY },
         body: fd
       });
       if (!res.ok) {
@@ -65,19 +72,39 @@
       return await res.blob();
     }
 
+    document.getElementById("pickSaveDirBtn").onclick = async () => {
+      const label = document.getElementById("saveDirLabel");
+      if (!window.showDirectoryPicker) {
+        label.textContent = "এই ব্রাউজারে ফোল্ডারে সরাসরি সেভ সাপোর্ট নেই। Chrome বা Edge ব্যবহার করুন।";
+        return;
+      }
+      try {
+        outputDirHandle = await window.showDirectoryPicker({ mode: "readwrite" });
+        label.textContent = `সেভ হবে: ${outputDirHandle.name} ফোল্ডারে`;
+      } catch (e) {
+        if (e.name !== "AbortError") {
+          label.textContent = "ফোল্ডার সিলেক্ট করা যায়নি।";
+        }
+      }
+    };
+
     document.getElementById("btn").onclick = async () => {
-      const key = document.getElementById("accessKey").value.trim();
       const files = Array.from(document.getElementById("folderInput").files || [])
         .filter(f => f.name.toLowerCase().endsWith(".pdf"));
       const log = document.getElementById("log");
       const btn = document.getElementById("btn");
 
-      if (!key) return (log.textContent = "আগে Access Key দিন।");
       if (!files.length) return (log.textContent = "এই ফোল্ডার বা সাব-ফোল্ডারে কোনো PDF পাওয়া যায়নি।");
+      if (!window.showDirectoryPicker) {
+        return (log.textContent = "অটো-ডাউনলোড বন্ধ রাখতে Chrome বা Edge ব্রাউজার ব্যবহার করুন।");
+      }
+      if (!outputDirHandle) {
+        return (log.textContent = "আগে '২. আউটপুট ফোল্ডার সিলেক্ট করুন' বাটনে চাপুন।");
+      }
 
       btn.disabled = true;
       const totalBatches = Math.ceil(files.length / BATCH_SIZE);
-      log.textContent = `মোট ${files.length}টি PDF পাওয়া গেছে (${totalBatches}টি ব্যাচ, প্রতি ব্যাচে ${BATCH_SIZE}টি)।\n`;
+      log.textContent = `মোট ${files.length}টি PDF (${totalBatches}টি ব্যাচ, প্রতি ব্যাচে ${BATCH_SIZE}টি)। সরাসরি '${outputDirHandle.name}' ফোল্ডারে সেভ হবে...\n`;
 
       let ok = 0, fail = 0, stopAll = false;
 
@@ -87,25 +114,29 @@
         log.scrollTop = log.scrollHeight;
 
         const results = await Promise.allSettled(
-          batch.map(file => convertOnePdf(file, key))
+          batch.map(file => convertOnePdf(file))
         );
 
         for (let i = 0; i < batch.length; i++) {
           const file = batch[i];
-          const relPath = file.webkitRelativePath || file.name;
+          const relPath = (file.webkitRelativePath || file.name).replace(/\.pdf$/i, "");
           const r = results[i];
 
           if (r.status === "fulfilled") {
-            const outName = sanitizeName(relPath.replace(/\.pdf$/i, "")) + ".xlsx";
-            downloadBlob(r.value, outName);
-            ok++;
-            log.textContent += `✅ ${outName}\n`;
+            try {
+              const savedAs = await writeBlobToFolder(outputDirHandle, relPath, r.value);
+              ok++;
+              log.textContent += `✅ সেভ হয়েছে: ${savedAs}\n`;
+            } catch (writeErr) {
+              fail++;
+              log.textContent += `❌ সেভ ব্যর্থ: ${relPath} (${writeErr.message})\n`;
+            }
           } else {
             fail++;
             const status = r.reason?.status;
-            log.textContent += `❌ ব্যর্থ (${status || "Network/Timeout"}): ${relPath}\n`;
+            log.textContent += `❌ কনভার্ট ব্যর্থ (${status || "Network/Timeout"}): ${relPath}.pdf\n`;
             if (status === 401) {
-              log.textContent += `⛔ Access Key ভুল। বাকি ব্যাচগুলো থামানো হলো।\n`;
+              log.textContent += `⛔ Access Key মিলছে না (Render-এ ACCESS_KEYS চেক করুন)।\n`;
               stopAll = true;
               break;
             }
