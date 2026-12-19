@@ -3,50 +3,120 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Voter PDF to Excel</title>
+  <title>Voter PDF Folder → Excel</title>
   <style>
     body { font-family: system-ui, sans-serif; background: #f4f8fb; padding: 24px; color: #154360; }
-    .box { max-width: 620px; margin: auto; background: #fff; padding: 24px; border-radius: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.08); }
-    input, button { width: 100%; padding: 11px; margin-top: 10px; border-radius: 8px; border: 1px solid #cbd5e1; }
-    button { background: #1b4f72; color: #fff; border: 0; font-weight: 600; cursor: pointer; }
+    .box { max-width: 660px; margin: auto; background: #fff; padding: 24px; border-radius: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.08); }
+    label { display: block; margin-top: 12px; font-size: 14px; font-weight: 600; }
+    input, button { width: 100%; padding: 11px; margin-top: 6px; border-radius: 8px; border: 1px solid #cbd5e1; box-sizing: border-box; }
+    button { background: #1b4f72; color: #fff; border: 0; font-weight: 600; cursor: pointer; margin-top: 14px; }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
+    .log { margin-top: 14px; font-size: 13px; max-height: 280px; overflow-y: auto; background: #f8fafc; padding: 12px; border-radius: 8px; border: 1px solid #e2e8f0; white-space: pre-line; }
+    .hint { font-size: 12px; color: #475569; margin-top: 6px; }
   </style>
 </head>
 <body>
   <div class="box">
-    <h2>ভোটার তালিকা PDF → Excel</h2>
-    <input id="apiUrl" placeholder="Backend URL (যেমন: https://xxx.onrender.com/convert)" />
-    <input id="accessKey" placeholder="Access Key (যেমন: DEMO-KEY-123)" />
-    <input id="pdfFile" type="file" accept="application/pdf" />
-    <button id="btn">Excel ডাউনলোড করুন</button>
-    <p id="msg"></p>
+    <h2>ভোটার তালিকা ফোল্ডার → Excel</h2>
+
+    <label for="accessKey">Access Key</label>
+    <input id="accessKey" placeholder="যেমন: SFBD" autocomplete="off" />
+
+    <label for="folderInput">ফোল্ডার সিলেক্ট করুন (সাব-ফোল্ডারের PDF-ও খুঁজবে)</label>
+    <input id="folderInput" type="file" webkitdirectory directory multiple accept="application/pdf" />
+    <div class="hint">Render Free প্ল্যানে নিরাপদ রাখার জন্য প্রতি ব্যাচে সর্বোচ্চ ২টি করে PDF পাঠানো হবে।</div>
+
+    <button id="btn">সব PDF Excel করুন</button>
+    <div id="log" class="log">ফোল্ডার সিলেক্ট করে বাটন চাপুন।</div>
   </div>
+
   <script>
-    document.getElementById("btn").onclick = async () => {
-      const apiUrl = document.getElementById("apiUrl").value.trim();
-      const key = document.getElementById("accessKey").value.trim();
-      const file = document.getElementById("pdfFile").files[0];
-      const msg = document.getElementById("msg");
-      if (!apiUrl || !file) return (msg.textContent = "Backend URL এবং PDF দিন।");
+    const API_URL = "https://voter-pdf-converter.onrender.com/convert";
+    const BATCH_SIZE = 2;
 
-      msg.textContent = "প্রসেস হচ্ছে...";
+    function sanitizeName(name) {
+      return name.replace(/[\\/:*?"<>|]+/g, "_");
+    }
+
+    function downloadBlob(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    async function convertOnePdf(file, key) {
       const fd = new FormData();
-      fd.append("file", file);
-
-      const res = await fetch(apiUrl, {
+      fd.append("file", file, file.name);
+      const res = await fetch(API_URL, {
         method: "POST",
         headers: { "x-access-key": key },
         body: fd
       });
-      if (!res.ok) return (msg.textContent = "ব্যর্থ হয়েছে: " + res.status);
+      if (!res.ok) {
+        const err = new Error(`HTTP ${res.status}`);
+        err.status = res.status;
+        throw err;
+      }
+      return await res.blob();
+    }
 
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "voter_list_converted.xlsx";
-      a.click();
-      URL.revokeObjectURL(url);
-      msg.textContent = "সম্পন্ন! Excel ডাউনলোড হয়েছে।";
+    document.getElementById("btn").onclick = async () => {
+      const key = document.getElementById("accessKey").value.trim();
+      const files = Array.from(document.getElementById("folderInput").files || [])
+        .filter(f => f.name.toLowerCase().endsWith(".pdf"));
+      const log = document.getElementById("log");
+      const btn = document.getElementById("btn");
+
+      if (!key) return (log.textContent = "আগে Access Key দিন।");
+      if (!files.length) return (log.textContent = "এই ফোল্ডার বা সাব-ফোল্ডারে কোনো PDF পাওয়া যায়নি।");
+
+      btn.disabled = true;
+      const totalBatches = Math.ceil(files.length / BATCH_SIZE);
+      log.textContent = `মোট ${files.length}টি PDF পাওয়া গেছে (${totalBatches}টি ব্যাচ, প্রতি ব্যাচে ${BATCH_SIZE}টি)।\n`;
+
+      let ok = 0, fail = 0, stopAll = false;
+
+      for (let b = 0; b < totalBatches && !stopAll; b++) {
+        const batch = files.slice(b * BATCH_SIZE, (b + 1) * BATCH_SIZE);
+        log.textContent += `\n--- ব্যাচ ${b + 1}/${totalBatches} ---\n`;
+        log.scrollTop = log.scrollHeight;
+
+        const results = await Promise.allSettled(
+          batch.map(file => convertOnePdf(file, key))
+        );
+
+        for (let i = 0; i < batch.length; i++) {
+          const file = batch[i];
+          const relPath = file.webkitRelativePath || file.name;
+          const r = results[i];
+
+          if (r.status === "fulfilled") {
+            const outName = sanitizeName(relPath.replace(/\.pdf$/i, "")) + ".xlsx";
+            downloadBlob(r.value, outName);
+            ok++;
+            log.textContent += `✅ ${outName}\n`;
+          } else {
+            fail++;
+            const status = r.reason?.status;
+            log.textContent += `❌ ব্যর্থ (${status || "Network/Timeout"}): ${relPath}\n`;
+            if (status === 401) {
+              log.textContent += `⛔ Access Key ভুল। বাকি ব্যাচগুলো থামানো হলো।\n`;
+              stopAll = true;
+              break;
+            }
+          }
+        }
+        log.scrollTop = log.scrollHeight;
+      }
+
+      btn.disabled = false;
+      log.textContent += `\nশেষ! সফল: ${ok}, ব্যর্থ: ${fail}`;
+      log.scrollTop = log.scrollHeight;
     };
   </script>
 </body>
