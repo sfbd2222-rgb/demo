@@ -5,7 +5,6 @@ from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 import openpyxl
-from openpyxl.chart import BarChart, Reference
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 import pandas as pd
@@ -13,7 +12,6 @@ import pdfplumber
 
 app = FastAPI(title="Voter PDF to Excel API")
 
-# প্রোডাকশনে * এর বদলে আপনার GitHub Pages / Netlify / Vercel ডোমেইন দিন
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -94,8 +92,30 @@ def clean_name(name: str) -> str:
         name,
     )
     name = name.replace("স্তীমতি", "শ্রীমতি").replace("ত্ররাইয়া", "সুরাইয়া")
+    name = re.sub(r"\s+া$", "", name)
     name = re.sub(r"\s+", " ", name).strip()
     return re.sub(r"\s*(?:ভো|ভো)?টার\s*$", "", name).strip()
+
+
+def clean_occupation(occ: str) -> str:
+    occ = (occ or "").strip().rstrip(",").strip()
+    replacements = {
+        "গকৃহিনী": "গৃহিনী",
+        "গৃহীন": "গৃহিনী",
+        "গৃহিন": "গৃহিনী",
+        "কেবসরকারী চাকুরী": "বেসরকারী চাকুরী",
+        "কেবকার": "বেকার",
+    }
+    for old, new in replacements.items():
+        if old in occ:
+            occ = occ.replace(old, new)
+    if "ছান্ধ" in occ or "ছাত্র" in occ:
+        return "ছাত্র/ছাত্রী"
+    if "গৃহকমে" in occ or "গৃহকর্ম" in occ:
+        return "গৃহকর্মী"
+    if "স্তমিক" in occ or "শ্রমিক" in occ:
+        return "শ্রমিক"
+    return occ
 
 
 def convert_pdf_to_xlsx(pdf_path: str, out_xlsx: str) -> None:
@@ -128,29 +148,24 @@ def convert_pdf_to_xlsx(pdf_path: str, out_xlsx: str) -> None:
         mother = m_mother.group(1).strip() if m_mother else ""
 
         m_occ = re.search(r"পেশা:\s*(.*?)(?=,|জন্ম|$)", txt)
-        occ = m_occ.group(1).strip().rstrip(",").strip() if m_occ else ""
-        if "ছান্ধ" in occ or "ছাত্র" in occ:
-            occ = "ছাত্র/ছাত্রী"
-        elif "গৃহকমে" in occ or "গৃহকর্ম" in occ:
-            occ = "গৃহকর্মী"
-        elif "স্তমিক" in occ or "শ্রমিক" in occ:
-            occ = "শ্রমিক"
-        elif "গৃহিন" in occ or "গৃহীন" in occ:
-            occ = "গৃহিনী"
+        occ = clean_occupation(m_occ.group(1) if m_occ else "")
 
         m_dob = re.search(
-            r"(?:তারিখ|জন্ম\s*তারিখ)\s*:?\s*([০-৯র]{1,2}\s*/\s*[০-৯র]{1,2}\s*/\s*(?:[০-৯]\s*র?\s*){4})",
+            r"(?:তারিখ|জন্ম\s*তারিখ)\s*:?\s*([০-৯র0-9]{1,2}\s*/\s*[০-৯র0-9]{1,2}\s*/\s*(?:[০-৯0-9]\s*র?\s*){4})",
             txt,
-        ) or re.search(r"([০-৯র]{1,2}\s*/\s*[০-৯র]{1,2}\s*/\s*[০-৯র]{4,6})", txt)
+        ) or re.search(r"([০-৯র0-9]{1,2}\s*/\s*[০-৯র0-9]{1,2}\s*/\s*[০-৯র0-9]{4,6})", txt)
 
         dob = ""
         if m_dob:
             dob_raw = re.sub(r"[র\s]", "", m_dob.group(1))
             parts = dob_raw.split("/")
             if len(parts) == 3:
-                d = parts[0].zfill(2).translate(EN_TO_BN) if parts[0].isdigit() else parts[0]
-                m = parts[1].zfill(2).translate(EN_TO_BN) if parts[1].isdigit() else parts[1]
-                y = parts[2].translate(EN_TO_BN)
+                d_en = parts[0].translate(BN_TO_EN)
+                m_en = parts[1].translate(BN_TO_EN)
+                y_en = parts[2].translate(BN_TO_EN)
+                d = d_en.zfill(2).translate(EN_TO_BN) if d_en.isdigit() else parts[0]
+                m = m_en.zfill(2).translate(EN_TO_BN) if m_en.isdigit() else parts[1]
+                y = y_en.translate(EN_TO_BN)
                 dob = f"{d}/{m}/{y}"
 
         m_addr = re.search(r"ঠিকানা:\s*(.*)$", txt)
@@ -187,64 +202,15 @@ def convert_pdf_to_xlsx(pdf_path: str, out_xlsx: str) -> None:
 
     wb = openpyxl.Workbook()
     header_fill = PatternFill("solid", fgColor="1B4F72")
-    subheader_fill = PatternFill("solid", fgColor="D6EAF8")
     zebra_fill = PatternFill("solid", fgColor="F4F8FB")
     white_fill = PatternFill("solid", fgColor="FFFFFF")
-    title_fill = PatternFill("solid", fgColor="154360")
     side = Side(style="thin", color="BDC3C7")
     border = Border(left=side, right=side, top=side, bottom=side)
 
-    ws_sum = wb.active
-    ws_sum.title = "Summary & Dashboard"
-    ws_sum.views.sheetView[0].showGridLines = False
-    ws_sum.merge_cells("A1:G1")
-    ws_sum["A1"] = "ভোটার তালিকা — সারসংক্ষেপ ও ড্যাশবোর্ড"
-    ws_sum["A1"].font = Font(name="Calibri", size=15, bold=True, color="FFFFFF")
-    ws_sum["A1"].fill = title_fill
-    ws_sum["A1"].alignment = Alignment(horizontal="center", vertical="center")
-    ws_sum.row_dimensions[1].height = 36
-
-    occ_counts = df["পেশা"].replace("", "অনির্দিষ্ট").value_counts()
-    ws_sum["A3"], ws_sum["B3"], ws_sum["C3"] = "পেশা", "সংখ্যা", "শতকরা (%)"
-    for c in range(1, 4):
-        cell = ws_sum.cell(row=3, column=c)
-        cell.font = Font(bold=True, color="FFFFFF")
-        cell.fill = header_fill
-        cell.alignment = Alignment(horizontal="center", vertical="center")
-        cell.border = border
-
-    start_r = 4
-    for i, (occ, cnt) in enumerate(occ_counts.items()):
-        r = start_r + i
-        ws_sum.cell(row=r, column=1, value=occ)
-        ws_sum.cell(row=r, column=2, value=int(cnt))
-        ws_sum.cell(row=r, column=3, value=f"=B{r}/$B${start_r + len(occ_counts)}")
-        ws_sum.cell(row=r, column=3).number_format = "0.0%"
-        fill = zebra_fill if i % 2 else white_fill
-        for c in range(1, 4):
-            cell = ws_sum.cell(row=r, column=c)
-            cell.fill = fill
-            cell.border = border
-
-    tot_r = start_r + len(occ_counts)
-    ws_sum.cell(row=tot_r, column=1, value="মোট").font = Font(bold=True)
-    ws_sum.cell(row=tot_r, column=2, value=f"=SUM(B{start_r}:B{tot_r - 1})").font = Font(bold=True)
-    ws_sum.cell(row=tot_r, column=3, value=f"=SUM(C{start_r}:C{tot_r - 1})").font = Font(bold=True)
-    ws_sum.cell(row=tot_r, column=3).number_format = "0.0%"
-    for c in range(1, 4):
-        ws_sum.cell(row=tot_r, column=c).fill = subheader_fill
-        ws_sum.cell(row=tot_r, column=c).border = border
-
-    chart = BarChart()
-    chart.type = "col"
-    chart.title = "পেশা অনুযায়ী ভোটার সংখ্যা"
-    chart.add_data(Reference(ws_sum, min_col=2, min_row=3, max_row=tot_r - 1), titles_from_data=True)
-    chart.set_categories(Reference(ws_sum, min_col=1, min_row=start_r, max_row=tot_r - 1))
-    chart.legend = None
-    ws_sum.add_chart(chart, "E3")
-
-    ws = wb.create_sheet("Voter List")
+    ws = wb.active
+    ws.title = "Voter List"
     cols = list(df.columns)
+
     for c_idx, col in enumerate(cols, start=1):
         cell = ws.cell(row=1, column=c_idx, value=col)
         cell.font = Font(bold=True, color="FFFFFF")
@@ -282,7 +248,6 @@ async def convert(file: UploadFile = File(...), x_access_key: str = Header(defau
             f.write(await file.read())
         convert_pdf_to_xlsx(pdf_path, out_xlsx)
 
-        # FileResponse পাঠানোর পর টেম্প ফোল্ডার মুছতে ব্যাকগ্রাউন্ড টাস্ক বা স্থায়ী temp dir ব্যবহার করুন
         persistent_out = os.path.join(tempfile.gettempdir(), f"voter_{os.urandom(6).hex()}.xlsx")
         os.replace(out_xlsx, persistent_out)
 
