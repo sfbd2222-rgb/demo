@@ -92,15 +92,25 @@ def clean_name(name: str) -> str:
         name,
     )
     name = name.replace("স্তীমতি", "শ্রীমতি").replace("ত্ররাইয়া", "সুরাইয়া")
-    name = re.sub(r"\s+া$", "", name)
+    name = re.sub(r"\s+(?:া|ভ|চু|ি|ে|ো|ত|ল|র|্)$", "", name)
     name = re.sub(r"\s+", " ", name).strip()
     return re.sub(r"\s*(?:ভো|ভো)?টার\s*$", "", name).strip()
+
+
+def clean_mother_name(mother: str) -> str:
+    mother = (mother or "").strip()
+    mother = re.sub(r"\s+া\s+", " ", mother)
+    mother = re.sub(r"\s+া$", "", mother)
+    return re.sub(r"\s+", " ", mother).strip()
 
 
 def clean_occupation(occ: str) -> str:
     occ = (occ or "").strip().rstrip(",").strip()
     replacements = {
+        "দ্বগৃহিনীী": "গৃহিনী",
+        "দ্বগৃহিনী": "গৃহিনী",
         "গকৃহিনী": "গৃহিনী",
+        "গৃহিনীী": "গৃহিনী",
         "গৃহীন": "গৃহিনী",
         "গৃহিন": "গৃহিনী",
         "কেবসরকারী চাকুরী": "বেসরকারী চাকুরী",
@@ -109,6 +119,8 @@ def clean_occupation(occ: str) -> str:
     for old, new in replacements.items():
         if old in occ:
             occ = occ.replace(old, new)
+    if "গৃহিনী" in occ or "গৃহিণী" in occ:
+        return "গৃহিনী"
     if "ছান্ধ" in occ or "ছাত্র" in occ:
         return "ছাত্র/ছাত্রী"
     if "গৃহকমে" in occ or "গৃহকর্ম" in occ:
@@ -145,7 +157,7 @@ def convert_pdf_to_xlsx(pdf_path: str, out_xlsx: str) -> None:
         father = m_father.group(1).strip() if m_father else ""
 
         m_mother = re.search(r"মাতা:\s*(.*?)(?=পেশা:|জন্ম|$)", txt)
-        mother = m_mother.group(1).strip() if m_mother else ""
+        mother = clean_mother_name(m_mother.group(1)) if m_mother else ""
 
         m_occ = re.search(r"পেশা:\s*(.*?)(?=,|জন্ম|$)", txt)
         occ = clean_occupation(m_occ.group(1) if m_occ else "")
