@@ -3,66 +3,78 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Voter PDF Folder → Excel (Save to Folder)</title>
+  <title>Voter PDF Folder → Excel</title>
   <style>
     body { font-family: system-ui, sans-serif; background: #f4f8fb; padding: 24px; color: #154360; }
     .box { max-width: 660px; margin: auto; background: #fff; padding: 24px; border-radius: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.08); }
     label { display: block; margin-top: 12px; font-size: 14px; font-weight: 600; }
     input, button { width: 100%; padding: 11px; margin-top: 6px; border-radius: 8px; border: 1px solid #cbd5e1; box-sizing: border-box; }
-    button { background: #1b4f72; color: #fff; border: 0; font-weight: 600; cursor: pointer; margin-top: 14px; }
+    .row { display: flex; gap: 10px; margin-top: 14px; }
+    button { background: #1b4f72; color: #fff; border: 0; font-weight: 600; cursor: pointer; margin-top: 0; }
+    button.warn { background: #b91c1c; }
     button.secondary { background: #0f766e; }
-    button:disabled { opacity: 0.6; cursor: not-allowed; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
     .log { margin-top: 14px; font-size: 13px; max-height: 280px; overflow-y: auto; background: #f8fafc; padding: 12px; border-radius: 8px; border: 1px solid #e2e8f0; white-space: pre-line; }
     .hint { font-size: 12px; color: #475569; margin-top: 6px; }
   </style>
 </head>
 <body>
   <div class="box">
-    <h2>ভোটার তালিকা ফোল্ডার → Excel (সরাসরি ফোল্ডারে সেভ)</h2>
+    <h2>ভোটার তালিকা ফোল্ডার → Excel</h2>
 
-    <label for="folderInput">১. সোর্স ফোল্ডার সিলেক্ট করুন (সাব-ফোল্ডারের PDF-ও খুঁজবে)</label>
+    <label for="folderInput">ফোল্ডার সিলেক্ট করুন (সাব-ফোল্ডারের PDF-ও অটো খুঁজবে)</label>
     <input id="folderInput" type="file" webkitdirectory directory multiple accept="application/pdf" />
+    <div class="hint">প্রতি ব্যাচে ২টি করে PDF কনভার্ট হয়ে সরাসরি ডাউনলোড হবে।</div>
 
-    <button id="pickSaveDirBtn" type="button" class="secondary">২. আউটপুট ফোল্ডার সিলেক্ট করুন (কোথায় সেভ হবে)</button>
-    <div id="saveDirLabel" class="hint">এখনো আউটপুট ফোল্ডার সিলেক্ট করা হয়নি।</div>
+    <div class="row">
+      <button id="btn" type="button">সব PDF Excel করুন</button>
+      <button id="resetBtn" type="button" class="warn">রিসেট / বন্ধ করুন</button>
+    </div>
+    <div class="row" style="margin-top: 8px;">
+      <button id="wakeBtn" type="button" class="secondary">Render সার্ভার চেক / জাগান</button>
+    </div>
 
-    <button id="btn" type="button">সব PDF Excel করে ফোল্ডারে সেভ করুন</button>
-    <div id="log" class="log">সোর্স ও আউটপুট ফোল্ডার সিলেক্ট করে শুরু করুন।</div>
+    <div id="log" class="log">ফোল্ডার সিলেক্ট করে 'সব PDF Excel করুন' চাপুন।</div>
   </div>
 
   <script>
-    const API_URL = "https://voter-pdf-converter.onrender.com/convert";
+    const BASE_URL = "https://voter-pdf-converter.onrender.com";
+    const API_URL = `${BASE_URL}/convert`;
     const ACCESS_KEY = "DEMO-KEY-123";
     const BATCH_SIZE = 2;
-    let outputDirHandle = null;
 
-    function sanitizePart(name) {
+    let abortController = null;
+    let isCancelled = false;
+
+    const folderInput = document.getElementById("folderInput");
+    const btn = document.getElementById("btn");
+    const resetBtn = document.getElementById("resetBtn");
+    const wakeBtn = document.getElementById("wakeBtn");
+    const log = document.getElementById("log");
+
+    function sanitizeName(name) {
       return name.replace(/[\\/:*?"<>|]+/g, "_").trim();
     }
 
-    async function writeBlobToFolder(rootHandle, relPathWithoutExt, blob) {
-      const parts = relPathWithoutExt.split("/").map(sanitizePart).filter(Boolean);
-      const fileName = parts.pop() + ".xlsx";
-
-      let currentDir = rootHandle;
-      for (const dirName of parts) {
-        currentDir = await currentDir.getDirectoryHandle(dirName, { create: true });
-      }
-
-      const fileHandle = await currentDir.getFileHandle(fileName, { create: true });
-      const writable = await fileHandle.createWritable();
-      await writable.write(blob);
-      await writable.close();
-      return parts.length ? `${parts.join("/")}/${fileName}` : fileName;
+    function downloadBlob(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
-    async function convertOnePdf(file) {
+    async function convertOnePdf(file, signal) {
       const fd = new FormData();
       fd.append("file", file, file.name);
       const res = await fetch(API_URL, {
         method: "POST",
         headers: { "x-access-key": ACCESS_KEY },
-        body: fd
+        body: fd,
+        signal
       });
       if (!res.ok) {
         const err = new Error(`HTTP ${res.status}`);
@@ -72,72 +84,81 @@
       return await res.blob();
     }
 
-    document.getElementById("pickSaveDirBtn").onclick = async () => {
-      const label = document.getElementById("saveDirLabel");
-      if (!window.showDirectoryPicker) {
-        label.textContent = "এই ব্রাউজারে ফোল্ডারে সরাসরি সেভ সাপোর্ট নেই। Chrome বা Edge ব্যবহার করুন।";
-        return;
+    // রিসেট / বন্ধ করার বাটন
+    resetBtn.onclick = () => {
+      isCancelled = true;
+      if (abortController) {
+        abortController.abort();
+        abortController = null;
       }
+      folderInput.value = "";
+      btn.disabled = false;
+      log.textContent = "রিসেট করা হয়েছে। চলমান কাজ বন্ধ ও ফাইল লিস্ট ক্লিয়ার হয়েছে।";
+    };
+
+    // Render সার্ভার চেক / জাগানোর বাটন
+    wakeBtn.onclick = async () => {
+      log.textContent = "Render সার্ভার চেক করা হচ্ছে (ঘুমিয়ে থাকলে ৩০–৬০ সেকেন্ড লাগতে পারে)...";
+      wakeBtn.disabled = true;
       try {
-        outputDirHandle = await window.showDirectoryPicker({ mode: "readwrite" });
-        label.textContent = `সেভ হবে: ${outputDirHandle.name} ফোল্ডারে`;
+        await fetch(BASE_URL, { method: "GET" });
+        log.textContent = "✅ সার্ভার চালু আছে! এখন ফোল্ডার সিলেক্ট করে কনভার্ট শুরু করতে পারেন।";
       } catch (e) {
-        if (e.name !== "AbortError") {
-          label.textContent = "ফোল্ডার সিলেক্ট করা যায়নি।";
-        }
+        log.textContent = "⚠️ সার্ভারে পৌঁছানো যায়নি। একটু পর আবার চেষ্টা করুন।";
+      } finally {
+        wakeBtn.disabled = false;
       }
     };
 
-    document.getElementById("btn").onclick = async () => {
-      const files = Array.from(document.getElementById("folderInput").files || [])
+    btn.onclick = async () => {
+      const files = Array.from(folderInput.files || [])
         .filter(f => f.name.toLowerCase().endsWith(".pdf"));
-      const log = document.getElementById("log");
-      const btn = document.getElementById("btn");
 
-      if (!files.length) return (log.textContent = "এই ফোল্ডার বা সাব-ফোল্ডারে কোনো PDF পাওয়া যায়নি।");
-      if (!window.showDirectoryPicker) {
-        return (log.textContent = "অটো-ডাউনলোড বন্ধ রাখতে Chrome বা Edge ব্রাউজার ব্যবহার করুন।");
-      }
-      if (!outputDirHandle) {
-        return (log.textContent = "আগে '২. আউটপুট ফোল্ডার সিলেক্ট করুন' বাটনে চাপুন।");
+      if (!files.length) {
+        log.textContent = "এই ফোল্ডার বা সাব-ফোল্ডারে কোনো PDF পাওয়া যায়নি।";
+        return;
       }
 
+      isCancelled = false;
+      abortController = new AbortController();
       btn.disabled = true;
+
       const totalBatches = Math.ceil(files.length / BATCH_SIZE);
-      log.textContent = `মোট ${files.length}টি PDF (${totalBatches}টি ব্যাচ, প্রতি ব্যাচে ${BATCH_SIZE}টি)। সরাসরি '${outputDirHandle.name}' ফোল্ডারে সেভ হবে...\n`;
+      log.textContent = `মোট ${files.length}টি PDF পাওয়া গেছে (${totalBatches}টি ব্যাচ, প্রতি ব্যাচে ${BATCH_SIZE}টি)।\n`;
 
-      let ok = 0, fail = 0, stopAll = false;
+      let ok = 0, fail = 0;
 
-      for (let b = 0; b < totalBatches && !stopAll; b++) {
+      for (let b = 0; b < totalBatches; b++) {
+        if (isCancelled) break;
+
         const batch = files.slice(b * BATCH_SIZE, (b + 1) * BATCH_SIZE);
         log.textContent += `\n--- ব্যাচ ${b + 1}/${totalBatches} ---\n`;
         log.scrollTop = log.scrollHeight;
 
         const results = await Promise.allSettled(
-          batch.map(file => convertOnePdf(file))
+          batch.map(file => convertOnePdf(file, abortController.signal))
         );
+
+        if (isCancelled) break;
 
         for (let i = 0; i < batch.length; i++) {
           const file = batch[i];
-          const relPath = (file.webkitRelativePath || file.name).replace(/\.pdf$/i, "");
+          const relPath = file.webkitRelativePath || file.name;
           const r = results[i];
 
           if (r.status === "fulfilled") {
-            try {
-              const savedAs = await writeBlobToFolder(outputDirHandle, relPath, r.value);
-              ok++;
-              log.textContent += `✅ সেভ হয়েছে: ${savedAs}\n`;
-            } catch (writeErr) {
-              fail++;
-              log.textContent += `❌ সেভ ব্যর্থ: ${relPath} (${writeErr.message})\n`;
-            }
+            const outName = sanitizeName(relPath.replace(/\.pdf$/i, "")) + ".xlsx";
+            downloadBlob(r.value, outName);
+            ok++;
+            log.textContent += `✅ ডাউনলোড হয়েছে: ${outName}\n`;
           } else {
+            if (r.reason?.name === "AbortError") break;
             fail++;
             const status = r.reason?.status;
-            log.textContent += `❌ কনভার্ট ব্যর্থ (${status || "Network/Timeout"}): ${relPath}.pdf\n`;
+            log.textContent += `❌ ব্যর্থ (${status || "Network/Timeout"}): ${relPath}\n`;
             if (status === 401) {
               log.textContent += `⛔ Access Key মিলছে না (Render-এ ACCESS_KEYS চেক করুন)।\n`;
-              stopAll = true;
+              isCancelled = true;
               break;
             }
           }
@@ -146,7 +167,10 @@
       }
 
       btn.disabled = false;
-      log.textContent += `\nশেষ! সফল: ${ok}, ব্যর্থ: ${fail}`;
+      abortController = null;
+      if (!isCancelled) {
+        log.textContent += `\nশেষ! সফল: ${ok}, ব্যর্থ: ${fail}`;
+      }
       log.scrollTop = log.scrollHeight;
     };
   </script>
